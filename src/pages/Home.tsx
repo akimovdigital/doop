@@ -156,7 +156,7 @@ export function Home() {
   /* ⌘/ hands the keyboard to the composer; ⌘K opens the rail's search */
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (pressedKey(e) === '/' && (e.metaKey || e.ctrlKey)) {
+      if (pressedKey(e) === '/' && (e.metaKey || e.ctrlKey) && !e.altKey) {
         e.preventDefault()
         setComposerFocusAt(Date.now())
       }

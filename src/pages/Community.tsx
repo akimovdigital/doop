@@ -62,7 +62,7 @@ export function Community() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (pressedKey(e) === 'k' && (e.metaKey || e.ctrlKey)) {
+      if (pressedKey(e) === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey) {
         e.preventDefault()
         searchRef.current?.focus()
         searchRef.current?.select()

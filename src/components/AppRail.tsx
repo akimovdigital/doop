@@ -209,7 +209,7 @@ export function AppRail({
   useEffect(() => {
     if (!searchShortcut) return
     function onKey(e: KeyboardEvent) {
-      if (pressedKey(e) === 'k' && (e.metaKey || e.ctrlKey)) {
+      if (pressedKey(e) === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey) {
         e.preventDefault()
         setSearching(true)
       }

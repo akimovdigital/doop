@@ -390,7 +390,7 @@ export function AutomationEditor({ automationId }: { automationId: string }) {
      draft is saved before the run starts. */
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (pressedKey(e) === 's' && (e.metaKey || e.ctrlKey)) {
+      if (pressedKey(e) === 's' && (e.metaKey || e.ctrlKey) && !e.altKey) {
         e.preventDefault()
         void saveRef.current()
         return
