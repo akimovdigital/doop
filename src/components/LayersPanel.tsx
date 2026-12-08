@@ -10,10 +10,10 @@ import {
   type ReactNode,
 } from 'react'
 import type { Frame } from '../../shared/types'
-import type { ComponentDef } from '../../shared/components'
+import type { WireComponentDef } from '../../shared/components'
 import { canEditOpenCanvas, pickedSelectors, useStore } from '../lib/store'
 import { layerPlacement } from '../lib/frameBridge'
-import { currentPageCanvas, usePageCanvas } from '../lib/pages'
+import { currentPageCanvas, usePageFramesIgnoringBoxes } from '../lib/pages'
 import { PagesPanel, sectionHeading } from './PagesPanel'
 import { getIdentity } from '../lib/identity'
 import { renameComponent, rootPartKey } from '../lib/components'
@@ -72,6 +72,7 @@ import {
 import { TokensSection } from './TokensPanel'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
+import { Pressable } from './ui/pressable'
 import { Tooltip } from './ui/tooltip'
 import { Toolbar, ToolbarControl } from './ui/toolbar'
 import { ContextMenu, ContextMenuTrigger } from './ui/context-menu'
@@ -100,9 +101,9 @@ import { Dot } from './ui/dot'
 /* the tree indents 16px per level; frame rows sit at depth 0 */
 const INDENT = 16
 
-const sectionBtn = 'size-5 rounded-[5px] text-ink-faint hover:bg-paper-deep hover:text-ink'
+const sectionBtn = 'size-5 rounded-tag text-ink-faint hover:bg-paper-deep hover:text-ink'
 const editorChip =
-  'inline-flex h-4 flex-none items-center gap-[3px] rounded-full px-1.5 text-[10px] font-medium leading-none text-white'
+  'inline-flex h-4 flex-none items-center gap-[3px] rounded-full px-1.5 text-micro font-medium leading-none text-white'
 
 function rowKey(frameId: string, selector: string) {
   return `${frameId}|${selector}`
@@ -258,11 +259,12 @@ export function LayersPanel({
   const readOnly = useStore((s) => !canEditOpenCanvas(s))
   /* the Components tab wears a dot while its library waits on someone: changes
      not yet published, or published updates not yet taken */
-  const libraryStatus = useLibraryStatus(useStore((s) => s.canvas?.id))
+  const canvasId = useStore((s) => s.canvas?.id)
+  const libraryStatus = useLibraryStatus(canvasId)
   const attention = libraryAttention(libraryStatus)
   const libraryWaits = !readOnly && attention.unpublished + attention.updates > 0
-  const pageCanvas = usePageCanvas()
-  const frames = useMemo(() => pageCanvas?.frames ?? [], [pageCanvas])
+  /* the rows show no frame's box, so a drag or a resize does not draw the rail again */
+  const frames = usePageFramesIgnoringBoxes()
   const selectedId = useStore((s) => s.selectedId)
   const selectedIds = useStore((s) => s.selectedIds)
   const selectedElement = useStore((s) => s.selectedElement)
@@ -798,7 +800,7 @@ export function LayersPanel({
               <Button
                 variant="bare"
                 size="icon-sm"
-                className="size-7 shrink-0 rounded-[7px] text-ink-faint hover:bg-paper-deep hover:text-ink"
+                className="size-7 shrink-0 rounded-row text-ink-faint hover:bg-paper-deep hover:text-ink"
                 aria-label={t('panels.layersCollapsePanel')}
                 onClick={() => setLayersOpen(false)}
               >
@@ -818,7 +820,7 @@ export function LayersPanel({
         <>
           {/* Figma's order: the pages at the top, the frames of the active page
           under them, the search at the bottom within thumb's reach */}
-          {pageCanvas && <PagesPanel key={pageCanvas.id} canvasId={pageCanvas.id} />}
+          {canvasId && <PagesPanel key={canvasId} canvasId={canvasId} />}
           <div className={cn('mt-1.5 flex h-6 flex-none items-center justify-between pr-2.5 pl-3.5', sectionHeading)}>
             <span data-slot="frame-section-heading" className={sectionHeading}>
               {t('panels.layersTitle')}
@@ -862,10 +864,10 @@ export function LayersPanel({
             }}
           >
             {frames.length === 0 && (
-              <div className="px-3 py-6 text-center text-[12px] text-ink-faint">{t('panels.layersEmpty')}</div>
+              <div className="px-3 py-6 text-center text-label text-ink-faint">{t('panels.layersEmpty')}</div>
             )}
             {frames.length > 0 && rows.length === 0 && (
-              <div className="px-3 py-6 text-center text-[12px] text-ink-faint">
+              <div className="px-3 py-6 text-center text-label text-ink-faint">
                 {t('panels.layersNoMatch', { query: query.trim() })}
               </div>
             )}
@@ -915,7 +917,7 @@ export function LayersPanel({
  *  control and the Layers mark. The frame count lives in the tooltip only. */
 export function LayersRailToggle({ docked = false }: { docked?: boolean }) {
   const setLayersOpen = useStore((s) => s.setLayersOpen)
-  const count = usePageCanvas()?.frames.length ?? 0
+  const count = usePageFramesIgnoringBoxes().length
   const t = useT()
   return (
     <Toolbar
@@ -1013,28 +1015,13 @@ function ItemNameInput({
    frame with the component only while the two names agree, so otherwise the
    frame takes the saved name here, in turn with its other renames and without
    an undo step, since the component rename it follows has none. */
-async function renameMain(def: ComponentDef, frame: Frame, standalone: boolean, value: string) {
+async function renameMain(def: WireComponentDef, frame: Frame, standalone: boolean, value: string) {
   const saved = await renameComponent(def, value)
   if (saved && standalone) renameFrame(frame.id, saved, { record: false })
 }
 
-function useItemRename(
-  name: string,
-  allowed: boolean,
-  onCommit: (value: string) => void,
-  target: { frameId: string; selector: string | null },
-) {
+function useItemRename(name: string, allowed: boolean, onCommit: (value: string) => void) {
   const [renaming, setRenaming] = useState(false)
-  /* a Rename picked from a canvas menu lands here, so the canvas and the
-     panel rename the same way; the row may mount after the request */
-  const request = useStore((s) => s.renameRequest)
-  const requested = !!request && request.frameId === target.frameId && request.selector === target.selector
-  useEffect(() => {
-    if (!request || !requested) return
-    useStore.getState().clearRenameRequest(request.nonce)
-    // eslint-disable-next-line react/set-state-in-effect -- the request comes from the store, outside this row
-    if (allowed) setRenaming(true)
-  }, [request, requested, allowed])
   return {
     label:
       renaming && allowed ? <ItemNameInput name={name} onCommit={onCommit} onDone={() => setRenaming(false)} /> : name,
@@ -1069,11 +1056,8 @@ function FrameRow({
 }) {
   const { frame } = row
   const readOnly = useStore((s) => !canEditOpenCanvas(s))
-  const { label, startRename } = useItemRename(
-    frame.name,
-    !readOnly && !frame.locked,
-    (value) => renameFrame(frame.id, value),
-    { frameId: frame.id, selector: null },
+  const { label, startRename } = useItemRename(frame.name, !readOnly && !frame.locked, (value) =>
+    renameFrame(frame.id, value),
   )
   const stream = useStore((s) => s.streams[frame.id])
   const presences = useStore((s) => s.presences)
@@ -1137,14 +1121,14 @@ function FrameRow({
             }
           />
         </ContextMenuTrigger>
-        <FrameContextMenu frame={frame} at={pasteAt} onRename={startRename} />
+        <FrameContextMenu frame={frame} at={pasteAt} />
       </ContextMenu>
       {/* the caption stands in for the frame's body, so a layer dragged
           onto it lands in the frame as a drop on the frame row would; the
           drop is drawn as one line between the row and the caption, at the
           indent the layer will take */}
       {row.empty && (
-        <div data-row-key={row.key} className="relative rounded-[7px] py-1 pl-[46px] text-[11px] text-ink-faint">
+        <div data-row-key={row.key} className="relative rounded-row py-1 pl-[46px] text-caption text-ink-faint">
           {drop === 'inside' && (
             <span
               aria-hidden
@@ -1204,7 +1188,6 @@ function NodeRow({
       else if (standalone) renameFrame(frame.id, value)
       else renameLayer(frame.id, node.selector, value)
     },
-    { frameId: frame.id, selector: node.selector },
   )
   return (
     <ContextMenu>
@@ -1289,7 +1272,7 @@ function NodeRow({
         />
       </ContextMenuTrigger>
       {/* the menu a right-click on the canvas opens, a shape's included */}
-      <ElementContextMenu frame={frame} selector={node.selector} onRename={startRename} />
+      <ElementContextMenu frame={frame} selector={node.selector} />
     </ContextMenu>
   )
 }
@@ -1359,7 +1342,7 @@ function Row({
       role="treeitem"
       aria-selected={selected}
       className={cn(
-        'group relative flex h-7 cursor-default select-none items-center gap-[5px] whitespace-nowrap rounded-[7px] pr-1.5 text-[12px] text-ink-soft hover:bg-sub',
+        'group relative flex h-7 cursor-default select-none items-center gap-[5px] whitespace-nowrap rounded-row pr-1.5 text-label text-ink-soft hover:bg-sub',
         selected && 'bg-paper-deep font-medium text-ink hover:bg-paper-deep [&_[data-icon]]:text-ink',
         /* room under the floating eye and lock, the strip's whole width, so
            neither the name nor a trailing badge runs beneath them: the strip
@@ -1400,7 +1383,7 @@ function Row({
       <span className={cn('min-w-0 flex-1 overflow-hidden text-ellipsis', dimmed && 'opacity-50')}>{label}</span>
       {/* the class or id that names the element, as a quiet right-hand tag */}
       {detail && (
-        <span className="min-w-0 max-w-[45%] flex-none truncate text-[11px] font-normal text-ink-faint group-hover:hidden">
+        <span className="min-w-0 max-w-[45%] flex-none truncate text-caption font-normal text-ink-faint group-hover:hidden">
           {detail.replace(/^\./, '')}
         </span>
       )}
@@ -1414,7 +1397,7 @@ function Row({
         <span
           className={cn(
             /* 56px: 8 + 20 + 2 + 20 + 6, the row's reserved padding above */
-            'absolute top-0 right-0 flex h-full flex-none items-center gap-0.5 rounded-r-[7px] bg-inherit pr-1.5 pl-2',
+            'absolute top-0 right-0 flex h-full flex-none items-center gap-0.5 rounded-r-row bg-inherit pr-1.5 pl-2',
             !hidden && !locked && 'invisible group-focus-within:visible group-hover:visible',
           )}
         >
@@ -1461,12 +1444,13 @@ function RowToggle({
 }) {
   /* no tooltip: the icon says it, and a bubble on every row-end hover is noise */
   return (
-    <button
-      type="button"
+    <Pressable
+      layout="inline"
+      focus="ring"
       aria-label={label}
       aria-pressed={on}
       className={cn(
-        'grid size-5 flex-none place-items-center rounded-[5px] text-ink-faint opacity-0 hover:bg-ink/10 hover:text-ink focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100',
+        'grid size-5 flex-none place-items-center rounded-tag text-ink-faint opacity-0 hover:bg-ink/10 hover:text-ink focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100',
         on && 'opacity-100',
         selected && 'text-ink-soft',
       )}
@@ -1481,7 +1465,7 @@ function RowToggle({
       }}
     >
       {icon}
-    </button>
+    </Pressable>
   )
 }
 

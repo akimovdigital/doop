@@ -1,4 +1,12 @@
-import { CLAUDE_EFFORTS, isClaudeModel } from '../shared/localAgent.ts'
+import {
+  CLAUDE_EFFORTS,
+  CLI_AGENTS,
+  MAX_CLI_MODELS,
+  isClaudeModel,
+  isCliAgentId,
+  isCliModel,
+  type LocalAgentKind,
+} from '../shared/localAgent.ts'
 import { Router, type Request, type Response } from 'express'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -6,10 +14,13 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type ContentBlock } from
 import { z } from 'zod'
 import { localAgentRuns } from './localAgentRuns.ts'
 import { getLocalAgentPreference, saveLocalAgentPreference } from './localAgentPreferences.ts'
+import { getCliAgentPreferences, saveCliAgentPreference } from './cliAgentPreferences.ts'
 import { store } from './store.ts'
-import { canEditCanvas } from './access.ts'
+import { canEditCanvas, canvasRoles } from './access.ts'
+import { roleAllows } from '../shared/canvasRole.ts'
 import { isBanned } from './auth.ts'
 import { onFeedback } from './resident.ts'
+import { canvasesWithWaitingWork } from './actions.ts'
 
 export const localAgentRouter = Router()
 /* an alias or a pinned claude-* id (the shell checks the shape again before
@@ -19,7 +30,22 @@ const preferenceSchema = z.object({
   model: z.string().max(120).refine(isClaudeModel, 'Invalid model'),
   effort: z.enum(CLAUDE_EFFORTS).optional(),
 })
-const deviceSchema = z.object({ deviceId: z.string().uuid() })
+const deviceSchema = z.object({ deviceId: z.uuid() })
+/* what this desktop can run right now; a page from before CLI agents names
+   none and runs Claude Code */
+const pollSchema = deviceSchema.extend({
+  agents: z
+    .array(z.enum(['claude', ...CLI_AGENTS]))
+    .max(8)
+    .optional(),
+})
+/* Only what is sent changes, so a write of one setting (the list the CLI gave
+   the desktop, say) never puts back an older value of another. */
+const cliPreferenceSchema = z.object({
+  enabled: z.boolean().optional(),
+  model: z.string().max(200).refine(isCliModel, 'Invalid model').optional(),
+  models: z.array(z.string().max(200)).max(MAX_CLI_MODELS).optional(),
+})
 
 localAgentRouter.get('/', (req, res, next) => {
   getLocalAgentPreference(req.user!.id)
@@ -35,42 +61,88 @@ localAgentRouter.put('/', (req, res, next) => {
   }
   const userId = req.user!.id
   void (async () => {
-    if (!parsed.data.enabled) await localAgentRuns.cancel(userId)
+    /* the Plan's switch ends Claude Code's runs, not another agent's */
+    if (!parsed.data.enabled) await localAgentRuns.cancel(userId, 'claude')
     await saveLocalAgentPreference(userId, parsed.data)
     res.json(await getLocalAgentPreference(userId))
     wake(userId)
   })().catch(next)
 })
 
-/** Re-run the resident on every canvas this person can edit: a connection
- *  that just came on can make their queued work runnable. */
+/** The CLI agents as this person set them up, and whether their desktop can
+ *  run each right now. */
+localAgentRouter.get('/cli', (req, res, next) => {
+  const userId = req.user!.id
+  getCliAgentPreferences(userId)
+    .then((preferences) =>
+      res.json(
+        Object.fromEntries(
+          CLI_AGENTS.map((agent) => [agent, { ...preferences[agent], online: localAgentRuns.online(userId, agent) }]),
+        ),
+      ),
+    )
+    .catch(next)
+})
+
+localAgentRouter.put('/cli/:agent', (req, res, next) => {
+  const agent = req.params.agent
+  const parsed = cliPreferenceSchema.safeParse(req.body)
+  if (!isCliAgentId(agent) || !parsed.success) {
+    res.status(400).json({ error: 'Invalid agent preference' })
+    return
+  }
+  const userId = req.user!.id
+  void (async () => {
+    if (parsed.data.enabled === false) await localAgentRuns.cancel(userId, agent)
+    /* only what the request sent: the save leaves the other settings as the row has them */
+    const saved = await saveCliAgentPreference(userId, agent, parsed.data)
+    res.json({ ...saved, online: localAgentRuns.online(userId, agent) })
+    wake(userId)
+  })().catch(next)
+})
+
+/** Re-run the resident on every canvas this person can edit that has work waiting: a
+ *  connection that just came on can make their queued work runnable. Their access is read once. */
 export function wake(userId: string) {
-  for (const canvas of store.canvases.values()) if (canEditCanvas(userId, canvas)) onFeedback(canvas.id)
+  canvasRoles(userId)
+    .then(({ role }) => {
+      const editable = [...store.canvases.values()].filter((canvas) => roleAllows(role(canvas), 'edit'))
+      return canvasesWithWaitingWork(editable.map((canvas) => canvas.id))
+    })
+    .then((waiting) => {
+      for (const canvasId of waiting) onFeedback(canvasId)
+    })
+    .catch((error: unknown) => console.error('[local agent] could not look for waiting work', error))
 }
 
 // POST: polling claims a run and is prohibited in read-only impersonation sessions.
 localAgentRouter.post('/poll', (req, res, next) => {
-  const parsed = deviceSchema.safeParse(req.body)
+  const parsed = pollSchema.safeParse(req.body)
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid device' })
     return
   }
   void (async () => {
     const userId = req.user!.id
-    const preference = await getLocalAgentPreference(userId)
-    if (!preference.enabled) {
+    const [plan, cli] = await Promise.all([getLocalAgentPreference(userId), getCliAgentPreferences(userId)])
+    /* the desktop says what it can run; the account says what is switched on */
+    const on = (agent: LocalAgentKind) => (agent === 'claude' ? plan.enabled : cli[agent].enabled)
+    const agents = (parsed.data.agents ?? ['claude']).filter(on)
+    if (agents.length === 0) {
       res.json({ job: null, enabled: false })
       return
     }
-    const wasOnline = localAgentRuns.online(userId)
-    const job = localAgentRuns.poll(userId, parsed.data.deviceId)
+    const cameOnline = agents.some((agent) => !localAgentRuns.online(userId, agent))
+    const job = localAgentRuns.poll(userId, parsed.data.deviceId, Date.now(), agents)
     res.json({ job, enabled: true })
-    if (!wasOnline) wake(userId)
+    if (cameOnline) wake(userId)
   })().catch(next)
 })
 
 localAgentRouter.post('/finish/:id', (req, res, next) => {
-  const parsed = deviceSchema.extend({ success: z.boolean(), text: z.string().max(100_000) }).safeParse(req.body)
+  const parsed = deviceSchema
+    .extend({ success: z.boolean(), text: z.string().max(100_000), limitReached: z.boolean().optional() })
+    .safeParse(req.body)
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid result' })
     return
@@ -90,12 +162,12 @@ localAgentRouter.post('/stop', (req, res, next) => {
 
 /** An unguessable, short-lived run token grants only this canvas's resident tools.
  * Recheck membership and bans on every request, independently of browser cookies. */
-export async function handleLocalAgentMcp(req: Request, res: Response) {
+export async function handleLocalAgentMcp(req: Request<{ id: string }>, res: Response) {
   const token = req.headers.authorization?.replace(/^Bearer /, '') ?? ''
   const id = req.params.id ?? ''
   const run = localAgentRuns.authorized(id, token)
   const canvas = run && (await store.load(run.request.canvasId))
-  if (!run || !canvas || !canEditCanvas(run.userId, canvas) || (await isBanned(run.userId))) {
+  if (!run || !canvas || !(await canEditCanvas(run.userId, canvas)) || (await isBanned(run.userId))) {
     res.status(403).json({ error: 'Local run unavailable' })
     return
   }

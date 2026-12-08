@@ -1,12 +1,13 @@
 /* A keyboard chord, as the action registry binds it. `mod` is ⌘ on a Mac and
    Ctrl elsewhere; `ctrl` is the Control key itself, which only a Mac tells
-   apart from `mod`. Printable keys use the physical key. A chord can name
-   that key explicitly when its label differs, as with ⇧1. */
+   apart from `mod`. Chords with ⌥ or ⇧ on a digit or punctuation key name the
+   physical key by `code`, since macOS types another character for ⌥ chords
+   and ⇧1 is '!' on most layouts. */
 
-import { pressedKey, shortcutKey } from '../keys'
+import { pressedKey } from '../keys'
 
 export interface Chord {
-  /** The Latin label of a physical key, or a named `KeyboardEvent.key`. */
+  /** `KeyboardEvent.key`, compared case-insensitively */
   key?: string
   /** `KeyboardEvent.code`, the physical key */
   code?: string
@@ -22,7 +23,7 @@ export interface Chord {
   global?: boolean
 }
 
-type KeyInput = Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
+export type KeyInput = Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
 
 export const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform)
 
@@ -38,9 +39,7 @@ export function matchesChord(e: KeyInput, chord: Chord, mac = IS_MAC): boolean {
   }
   if (e.altKey !== !!chord.alt || e.shiftKey !== !!chord.shift) return false
   if (chord.code) return e.code === chord.code
-  if (!chord.key) return false
-  const key = chord.key.length === 1 ? shortcutKey(e) : pressedKey(e)
-  return key === chord.key.toLowerCase()
+  return !!chord.key && pressedKey(e) === chord.key.toLowerCase()
 }
 
 const KEY_GLYPHS: Record<string, string> = {

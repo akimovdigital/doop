@@ -18,6 +18,7 @@ import { snapPointToGuides } from '../lib/snap'
 import { isTypingTarget } from '../lib/keys'
 import { useT } from '../lib/i18n'
 import { usePaper } from '../lib/paper'
+import { Textarea } from './ui/textarea'
 import {
   defaultDrawing,
   drawingBounds,
@@ -46,7 +47,7 @@ interface Draft {
 
 /** Stage owns the pointer capture, including presses over a frame's shield.
  *  The preview lives in world space, so pan/zoom use the same transform as frames. */
-export function useCanvasDrawing(stage: RefObject<HTMLDivElement>) {
+export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
   const [draft, renderDraft] = useState<Draft | null>(null)
   const draftRef = useRef<Draft | null>(null)
   const cleanup = useRef<(() => void) | null>(null)
@@ -151,7 +152,8 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement>) {
       cancel()
       return
     }
-    if ((e.target as Element).closest('[data-drawing-input], [data-ruler]')) return
+    /* a failed frame's Retry card (FrameFailed) is a button, not the board */
+    if ((e.target as Element).closest('[data-drawing-input], [data-ruler], [data-slot="error-fallback"]')) return
     if (!e.isPrimary || gesture.pinching) {
       if (!draftRef.current?.typing) cancel()
       return
@@ -325,15 +327,18 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement>) {
       ))}
     </>
   )
-  const penZoom = useStore((s) => s.viewport.zoom)
   /* what the pen's badge says a press would do: close the path, land on an
-     anchor it already placed, or just add the next point */
-  const penCursor = (() => {
-    const points = draft?.drawing.tool === 'path' ? (draft.drawing.points ?? []) : []
-    const snapped = hover && !hover.unsnapped && points.length ? nearestPathAnchor(points, hover, penZoom) : null
+     anchor it already placed, or just add the next point. The answer depends
+     on the zoom, so it is worked out inside the selector: the Stage, which
+     calls this hook, renders again only when the badge changes, never on a
+     zoom step alone */
+  const penPoints = draft?.drawing.tool === 'path' ? (draft.drawing.points ?? []) : []
+  const penCursor = useStore((s) => {
+    const snapped =
+      hover && !hover.unsnapped && penPoints.length ? nearestPathAnchor(penPoints, hover, s.viewport.zoom) : null
     if (snapped === null) return 'pen' as const
-    return snapped === 0 && points.length >= 2 ? ('pen-close' as const) : ('pen-anchor' as const)
-  })()
+    return snapped === 0 && penPoints.length >= 2 ? ('pen-close' as const) : ('pen-anchor' as const)
+  })
   return {
     preview,
     penCursor,
@@ -369,14 +374,19 @@ function DrawingPreview({
   onText: (text: string, height: number) => void
   onFinish: () => void
 }) {
-  const zoom = useStore((s) => s.viewport.zoom)
+  const d = draft.drawing
+  /* the anchor the pointer snaps to depends on the zoom, so it is worked out
+     inside the selector: a zoom step renders this only when the anchor changes */
+  const snapped = useStore((s) =>
+    d.tool === 'path' && hover && !hover.unsnapped ? nearestPathAnchor(d.points ?? [], hover, s.viewport.zoom) : null,
+  )
   const t = useT()
   const paper = usePaper()
-  const d = draft.drawing
   const ink = drawingInk(draft.target, paper.tone)
   if (draft.typing)
     return (
-      <textarea
+      <Textarea
+        variant="bare"
         data-drawing-input
         aria-label={t('stage.textInputLabel')}
         autoFocus
@@ -386,7 +396,7 @@ function DrawingPreview({
         onBlur={onFinish}
         /* the box is see-through, like the text it becomes: the ring and the
            placeholder are all that mark it on the canvas */
-        className="absolute z-30 resize-none border-0 bg-transparent p-0 outline-2 outline-brand placeholder:text-ink-faint"
+        className="absolute z-30 outline-solid outline-2 outline-brand"
         style={{
           color: ink,
           left: d.x,
@@ -400,7 +410,6 @@ function DrawingPreview({
     )
   if (d.tool === 'path') {
     const points = d.points ?? []
-    const snapped = hover && !hover.unsnapped ? nearestPathAnchor(points, hover, zoom) : null
     const closing = snapped === 0 && points.length >= 2
     const at = snapped === null ? hover : { x: points[snapped]!.x, y: points[snapped]!.y }
     const preview = pathDrawing(at && !d.closed && !closing ? [...points, at] : points, d.closed || closing)

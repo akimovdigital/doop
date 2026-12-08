@@ -1,7 +1,10 @@
+import { reportError } from './errorReports.ts'
 import express from 'express'
 import { store } from './store.ts'
 import { getUserName } from './auth.ts'
+import { getWorkspace, isActive, linkSharingAllowed, personalCanvasHome, planRequired } from './workspaces.ts'
 import { isCommunityCategory, type Canvas, type CommunityItem } from '../shared/types.ts'
+import { withWireComponents } from '../shared/components.ts'
 
 /**
  * The community gallery, mounted at /api/community (behind the session gate
@@ -57,7 +60,7 @@ communityRouter.get('/', async (_req, res) => {
   const items = await Promise.all(
     store
       .listPublished()
-      .filter((c) => publishableFrames(c).length)
+      .filter((c) => publishableFrames(c).length && linkSharingAllowed(c.workspaceId))
       .map(toItem),
   )
   res.json(items)
@@ -68,17 +71,29 @@ communityRouter.get('/', async (_req, res) => {
  *  its copy count. */
 communityRouter.post('/:id/copy', async (req, res) => {
   const source = store.getCanvas(req.params.id)
-  if (!source || source.publishedAt === undefined) return res.status(404).json({ error: 'not in the gallery' })
+  if (!source || source.publishedAt === undefined || !linkSharingAllowed(source.workspaceId))
+    return res.status(404).json({ error: 'not in the gallery' })
+  /* where the person's new canvases go: their personal space, or the workspace
+     that keeps every canvas of theirs */
+  const home = personalCanvasHome(req.user!.id)
+  if (home === 'ambiguous')
+    return res.status(400).json({
+      error: 'personal_canvases_off',
+      message: 'your workspaces keep every canvas: move a copy in from one of them',
+    })
+  const homeWorkspace = home ? getWorkspace(home.workspaceId) : undefined
+  if (homeWorkspace && !isActive(homeWorkspace)) return planRequired(res, homeWorkspace)
   try {
     const copy = await store.duplicateCanvas(source.id, req.user!.id, req.user!.name, {
       name: source.name,
       dropDemo: true,
+      ...(homeWorkspace ? { workspaceId: homeWorkspace.id } : {}),
     })
     if (!copy) return res.status(404).json({ error: 'not in the gallery' })
     store.recordCommunityCopy(source.id)
-    res.json(copy)
+    res.json(withWireComponents(copy))
   } catch (error) {
-    console.error('[community] copy failed', error)
+    reportError(error, { where: 'community.copy', req })
     res.status(500).json({ error: 'could not copy this design' })
   }
 })

@@ -85,8 +85,48 @@ describe('local Claude run ownership', () => {
     const later = Date.now() + 46_000
     expect(runs.poll('alice', 'second', later)).toBeNull()
     await runs.expire(later)
-    expect((await result).success).toBe(false)
+    expect(await result).toEqual({ success: false, text: 'Desktop disconnected. Retry the task.', fromDoop: true })
     expect(runs.authorized(job.id, job.token)).toBeUndefined()
+  })
+
+  it('lets a reloaded page claim a run queued right after the reload', async () => {
+    const runs = new LocalAgentRuns()
+    const now = Date.now()
+    runs.poll('alice', 'before-reload', now)
+    /* the reloaded page polls under a new id while the old one still counts as online */
+    expect(runs.poll('alice', 'after-reload', now + 2_000)).toBeNull()
+    const result = runs.start('alice', { model: 'default' }, harness())
+    await runs.expire(now + 31_000)
+    const job = runs.poll('alice', 'after-reload', now + 32_000)!
+    expect(job).not.toBeNull()
+    expect(await runs.finish(job.id, 'alice', 'after-reload', { success: true, text: 'Done' })).toBe(true)
+    expect(await result).toEqual({ success: true, text: 'Done' })
+  })
+
+  it('keeps a second device out while the first is running a job', async () => {
+    const runs = new LocalAgentRuns()
+    const now = Date.now()
+    const first = runs.start('alice', { model: 'default' }, harness())
+    const second = runs.start('alice', { model: 'default' }, harness())
+    const job = runs.poll('alice', 'first', now)!
+    expect(runs.poll('alice', 'second', now + 1_000)).toBeNull()
+    expect(runs.poll('alice', 'first', now + 3_000)?.id).toBe(job.id)
+    await runs.cancel('alice')
+    await Promise.all([first, second])
+  })
+
+  it('ends a run still going after 30 minutes as one that reached its limit', async () => {
+    const runs = new LocalAgentRuns()
+    const result = runs.start('alice', { model: 'default' }, harness())
+    const later = Date.now() + 30 * 60_000 + 1
+    runs.poll('alice', 'desktop', later)
+    await runs.expire(later)
+    expect(await result).toEqual({
+      success: false,
+      text: 'The run reached its 30-minute limit.',
+      fromDoop: true,
+      limitReached: true,
+    })
   })
 })
 
@@ -117,7 +157,7 @@ it('stops a canceled canvas run without stopping another run on the same account
   await expect(runs.execute(job.id, job.token, 'create_frame', {})).rejects.toThrow()
   expect(execute).not.toHaveBeenCalled()
   await runs.expire()
-  expect(await first).toEqual({ success: false, text: 'Task stopped.' })
+  expect(await first).toEqual({ success: false, text: 'Task stopped.', fromDoop: true })
   const next = runs.poll('alice', 'desktop')!
   expect(next.id).not.toBe(job.id)
   await runs.finish(next.id, 'alice', 'desktop', { success: true, text: 'Done' })
@@ -139,5 +179,64 @@ describe('local Claude job shape', () => {
     /* a shell shipped before the aliases says only "Invalid model" */
     await runs.finish(next.id, 'alice', 'd1', { success: false, text: 'Invalid model' })
     expect((await plain).text).toMatch(/desktop app .* too old/)
+  })
+})
+
+describe('CLI agents on the desktop', () => {
+  it('hands a run to a desktop that can run its agent, and names the agent on the job', async () => {
+    const runs = new LocalAgentRuns()
+    const result = runs.start('alice', { agent: 'opencode', model: 'anthropic/claude-sonnet-5' }, harness())
+    /* a page from before CLI agents names none: it runs Claude Code only */
+    expect(runs.poll('alice', 'desktop')).toBeNull()
+    expect(runs.online('alice')).toBe(true)
+    expect(runs.online('alice', 'opencode')).toBe(false)
+    const job = runs.poll('alice', 'desktop', Date.now(), ['claude', 'opencode'])!
+    expect(job).toMatchObject({ agent: 'opencode', model: 'anthropic/claude-sonnet-5' })
+    expect(runs.online('alice', 'opencode')).toBe(true)
+    await runs.finish(job.id, 'alice', 'desktop', { success: true, text: 'Done' })
+    expect(await result).toEqual({ success: true, text: 'Done' })
+  })
+
+  it('leaves a Claude Code job without an agent, as older desktop apps read it', async () => {
+    const runs = new LocalAgentRuns()
+    const result = runs.start('alice', { model: 'default' }, harness())
+    const job = runs.poll('alice', 'desktop', Date.now(), ['opencode', 'claude'])!
+    expect(job.agent).toBeUndefined()
+    await runs.finish(job.id, 'alice', 'desktop', { success: true, text: '' })
+    await result
+  })
+
+  it('skips a run the desktop cannot carry out and takes the next one it can', async () => {
+    const runs = new LocalAgentRuns()
+    const onOpenCode = runs.start('alice', { agent: 'opencode', model: 'default' }, harness())
+    const onClaude = runs.start('alice', { model: 'default' }, harness())
+    const job = runs.poll('alice', 'desktop', Date.now(), ['claude'])!
+    expect(job.agent).toBeUndefined()
+    await runs.finish(job.id, 'alice', 'desktop', { success: true, text: 'claude' })
+    expect(await onClaude).toEqual({ success: true, text: 'claude' })
+    await runs.cancel('alice', 'opencode')
+    expect(await onOpenCode).toMatchObject({ success: false, text: 'Local OpenCode run stopped.' })
+  })
+
+  it("stops one agent's runs and leaves the desktop and its other work alone", async () => {
+    const runs = new LocalAgentRuns()
+    const onClaude = runs.start('alice', { model: 'default' }, harness())
+    const job = runs.poll('alice', 'desktop', Date.now(), ['claude', 'opencode'])!
+    await runs.cancel('alice', 'opencode')
+    expect(runs.online('alice', 'opencode')).toBe(false)
+    expect(runs.online('alice', 'claude')).toBe(true)
+    await runs.finish(job.id, 'alice', 'desktop', { success: true, text: 'kept' })
+    expect(await onClaude).toEqual({ success: true, text: 'kept' })
+  })
+
+  it("stops Claude Code's runs and leaves another agent's run going", async () => {
+    const runs = new LocalAgentRuns()
+    const onClaude = runs.start('alice', { model: 'default' }, harness())
+    const onOpenCode = runs.start('alice', { agent: 'opencode', model: 'default' }, harness())
+    await runs.cancel('alice', 'claude')
+    expect(await onClaude).toMatchObject({ success: false, text: 'Local Claude run stopped.' })
+    const job = runs.poll('alice', 'desktop', Date.now(), ['opencode'])!
+    await runs.finish(job.id, 'alice', 'desktop', { success: true, text: 'kept' })
+    expect(await onOpenCode).toEqual({ success: true, text: 'kept' })
   })
 })

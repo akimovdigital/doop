@@ -8,7 +8,8 @@
 // strip at the top of the page (src/components/DesktopTabs.tsx) and leaves
 // room for the traffic lights. Tabs are purely a web-app concept — the shell
 // only marks the page as desktop; opening links in the system browser goes
-// through the opener plugin, granted in capabilities/default.json.
+// through the `open_external` command (src/external.rs), granted in
+// capabilities/default.json.
 //
 // Windows opens with the native frame, and the page drops it itself
 // (set_decorations, granted in capabilities/default.json) and draws the
@@ -19,9 +20,9 @@
 //
 // Because tabs live in the page, the macOS menu is built here rather than
 // taken from Tauri's default: that one binds Cmd+W to "Close Window", which
-// on a single-window app closes the whole app. Ours sends a `close-tab`
-// event when "Close Tab" is clicked. The page handles Cmd+W by physical
-// key (src/lib/desktop.ts).
+// on a single-window app closes the whole app. Ours binds Cmd+W to "Close
+// Tab" and hands the keystroke to the page as a `close-tab` event
+// (src/lib/desktop.ts closes the active canvas tab).
 //
 // Sign-in with Google / Microsoft / SSO cannot happen in the webview —
 // identity providers refuse embedded browsers — so the page opens the
@@ -55,13 +56,18 @@ use tauri::Emitter;
 mod app_menu;
 #[cfg(target_os = "linux")]
 mod appimage;
+mod acp;
 mod claude;
 mod claude_extension;
+mod cli_agents;
 mod codex;
+mod external;
 mod fonts;
+mod host_env;
 mod server;
 mod updates;
 mod view_menu;
+mod vibe;
 #[cfg(all(chromium, target_os = "macos"))]
 mod webkit_migration;
 
@@ -152,7 +158,7 @@ fn place_traffic_lights(ns_window_ptr: *mut std::ffi::c_void) {
     }
 }
 
-/// Menu item id for Close Tab; the page listens for the event of the same name.
+/// Menu item id for Cmd+W; the page listens for the event of the same name.
 #[cfg(target_os = "macos")]
 const CLOSE_TAB: &str = "close-tab";
 
@@ -215,11 +221,10 @@ fn app_submenu(app: &AppHandle) -> tauri::Result<Submenu<ShellRuntime>> {
     Submenu::with_items(app, pkg.name.clone(), true, &app_items)
 }
 
-/// File's Close Tab, relayed to the page as `close-tab`. The webview handles
-/// Cmd+W so AppKit's character-based accelerator cannot preempt it.
+/// File's Close Tab (Cmd+W), relayed to the page as `close-tab`.
 #[cfg(target_os = "macos")]
 fn close_tab_item(app: &AppHandle) -> tauri::Result<MenuItem<ShellRuntime>> {
-    MenuItem::with_id(app, CLOSE_TAB, "Close Tab", true, None::<&str>)
+    MenuItem::with_id(app, CLOSE_TAB, "Close Tab", true, Some("Cmd+W"))
 }
 
 /// The system's text editing commands: AppKit sends them to the focused
@@ -324,6 +329,7 @@ fn main() {
     // the deep-link plugin through the `deep-link` feature.
     let builder = builder
         .manage(claude::ClaudeState::default())
+        .manage(cli_agents::CliAgentState::default())
         .manage(fonts::LocalFonts::default())
         .manage(app_menu::AppMenu::default())
         .invoke_handler(tauri::generate_handler![
@@ -333,10 +339,17 @@ fn main() {
             claude::claude_install,
             claude::claude_choose_cli,
             claude::claude_reset_cli,
+            claude::claude_subscription_only,
             claude::claude_run,
             claude::claude_stop,
             claude_extension::claude_add_extension,
+            cli_agents::cli_agent_status,
+            cli_agents::cli_agent_connect,
+            cli_agents::cli_agent_run,
+            cli_agents::cli_agent_stop,
             codex::codex_add_mcp,
+            vibe::vibe_add_mcp,
+            external::open_external,
             fonts::fonts_choose_local,
             fonts::fonts_read_local,
             server::server_status,
@@ -386,9 +399,17 @@ fn main() {
         .setup(|app| {
             // macOS registers doop:// from the bundle's Info.plist, so it
             // only works installed; Windows and Linux can register at
-            // runtime, which also makes `tauri dev` receive links.
-            #[cfg(any(windows, target_os = "linux"))]
+            // runtime, which also makes `tauri dev` receive links. On Linux
+            // the plugin runs the host's xdg-mime and update-desktop-database,
+            // which a system may lack: links then do not come back, but the
+            // app still opens (and an AppImage registers again below, under
+            // the host's environment: src/appimage.rs).
+            #[cfg(windows)]
             app.deep_link().register_all()?;
+            #[cfg(target_os = "linux")]
+            if let Err(error) = app.deep_link().register_all() {
+                eprintln!("Registering doop:// links failed: {error}");
+            }
             #[cfg(target_os = "linux")]
             appimage::integrate(app.handle());
             let focus_handle = app.handle().clone();
@@ -429,12 +450,14 @@ fn main() {
             // (traffic-light inset arrived with the overlay title bar, 0.1.2)
             // and the platform tells it which window framing it lives under.
             let desktop_marker = format!(
-                "window.__DOOP_DESKTOP__ = '{}'; window.__DOOP_DESKTOP_PLATFORM__ = '{}'; window.__DOOP_CLAUDE_CLI__ = true; window.__DOOP_CLAUDE_INSTALL__ = true; window.__DOOP_CLAUDE_CHOOSE__ = true; window.__DOOP_CLAUDE_EXTENSION__ = {}; window.__DOOP_CODEX_SETUP__ = true; window.__DOOP_VIEW_MENU__ = true; window.__DOOP_APP_MENU__ = {}; window.__DOOP_LOCAL_FONTS__ = true; window.__DOOP_UPDATE_CARD__ = true; window.__DOOP_SERVER_CHOOSE__ = true;",
+                "window.__DOOP_DESKTOP__ = '{}'; window.__DOOP_DESKTOP_PLATFORM__ = '{}'; window.__DOOP_CLAUDE_CLI__ = true; window.__DOOP_CLAUDE_INSTALL__ = true; window.__DOOP_CLAUDE_CHOOSE__ = true; window.__DOOP_CLAUDE_LOGIN__ = true; window.__DOOP_CLAUDE_EXTENSION__ = {}; window.__DOOP_CODEX_SETUP__ = true; window.__DOOP_VIBE_SETUP__ = true; window.__DOOP_VIEW_MENU__ = true; window.__DOOP_APP_MENU__ = {}; window.__DOOP_LOCAL_FONTS__ = true; window.__DOOP_UPDATE_CARD__ = true; window.__DOOP_SERVER_CHOOSE__ = true; window.__DOOP_OPEN_EXTERNAL__ = true; window.__DOOP_CLI_AGENTS__ = {};",
                 app.package_info().version,
                 std::env::consts::OS,
                 cfg!(any(target_os = "macos", target_os = "windows")),
                 // only macOS has a menu bar for the page to build (app_menu.rs)
-                cfg!(target_os = "macos")
+                cfg!(target_os = "macos"),
+                // the CLIs this shell can run tasks on over ACP (cli_agents.rs)
+                serde_json::json!(cli_agents::ids())
             );
             // macOS never reports the saved path on `Finished`, so remember
             // the destinations chosen on `Requested`, keyed by URL. The same
@@ -447,6 +470,12 @@ fn main() {
             let builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::External(first_url))
                     .initialization_script(&desktop_marker)
+                    // Files dropped from the desktop (an image onto the
+                    // canvas, a font, an import) are handled by the page's own
+                    // HTML5 drop listeners. Tauri's handler would swallow
+                    // them: on Windows WebView2 then never fires `drop`, and
+                    // nothing here listens to Tauri's drag-drop events.
+                    .disable_drag_drop_handler()
                     .on_download(move |_webview, event| {
                         match event {
                             DownloadEvent::Requested { url, destination } => {
@@ -525,13 +554,25 @@ fn main() {
                     .inner_size(1440.0, 900.0)
                     .min_inner_size(900.0, 600.0)
                     .on_navigation(move |url| {
+                        // A file dropped where no page listener takes it would
+                        // load in place of the app, which has no Back button.
+                        if url.scheme() == "file" {
+                            return false;
+                        }
                         let in_app = match (url.scheme(), url.host_str()) {
                             ("mailto" | "tel", _) => false,
                             (_, Some(host)) => app_hosts.iter().any(|h| h == host),
                             (_, None) => true,
                         };
                         if !in_app {
-                            let _ = handle.opener().open_url(url.as_str(), None::<String>);
+                            // off the UI thread: opening can wait on xdg-open
+                            let handle = handle.clone();
+                            let url = url.to_string();
+                            std::thread::spawn(move || {
+                                if let Err(error) = external::open_url(&handle, &url) {
+                                    eprintln!("Opening {url} failed: {error}");
+                                }
+                            });
                         }
                         in_app
                     });
@@ -552,6 +593,7 @@ fn main() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 claude::shutdown(&app.state::<claude::ClaudeState>());
+                cli_agents::shutdown(&app.state::<cli_agents::CliAgentState>());
                 updates::install_on_quit(app);
             }
         });

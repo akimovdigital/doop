@@ -19,9 +19,20 @@ vi.mock('../server/db/index.ts', () => ({
     return rig.db
   },
 }))
-vi.mock('../server/store.ts', () => ({ store: { getCanvas: rig.getCanvas, allCanvases: rig.allCanvases } }))
-vi.mock('../server/actions.ts', () => ({ getTasks: rig.getTasks }))
-vi.mock('../server/access.ts', () => ({ hasDurableCanvasAccess: rig.allowed }))
+/* `allCanvases` stands for the canvases with an unfinished task, the ones starts look at */
+vi.mock('../server/store.ts', () => ({
+  store: { getCanvas: (id: string) => rig.allCanvases().find((c) => c.id === id) ?? rig.getCanvas(id) },
+}))
+vi.mock('../server/actions.ts', () => ({
+  tasksOf: async (canvasId: string) => rig.getTasks(canvasId),
+  canvasesWithOpenTasks: async () => new Set(rig.allCanvases().map((c) => c.id)),
+}))
+vi.mock('../server/access.ts', () => ({
+  hasDurableCanvasAccess: rig.allowed,
+  canvasRoles: async (userId: string) => ({
+    durable: (canvas: unknown) => (rig.allowed(userId, canvas) ? 'edit' : null),
+  }),
+}))
 vi.mock('../server/apns.ts', () => ({ apnsConfigured: () => true, sendLiveActivityPush: vi.fn() }))
 import { deliverLiveActivities, liveActivitiesRouter, resetLiveActivityStarts } from '../server/liveActivities.ts'
 

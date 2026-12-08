@@ -7,16 +7,17 @@ import { z } from 'zod'
  * which can echo request or credential details.
  */
 export class SlackError extends Error {
-  constructor(
-    message: string,
-    readonly status = 502,
-    readonly code?: string,
-  ) {
+  readonly status: number
+  readonly code?: string
+
+  constructor(message: string, status = 502, code?: string) {
     super(message)
+    this.status = status
+    this.code = code
   }
 }
 
-const envelope = z.object({ ok: z.boolean(), error: z.string().optional() }).passthrough()
+const envelope = z.object({ ok: z.boolean(), error: z.string().optional() }).loose()
 
 /** One Web API call with a bot token. `schema` validates the `ok: true` body. */
 export async function slackApi<T>(

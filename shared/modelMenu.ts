@@ -16,6 +16,47 @@ export interface ModelOption {
   vision: boolean
   /** true on a curated entry the provider's live catalog confirmed */
   recommended?: boolean
+  /** the reasoning_effort wire values this model supports, when its catalog
+   *  entry lists them (Mistral's /model-catalog does) */
+  efforts?: string[]
+}
+
+/* a GPT or o-series id: its family and version, then its words, then an
+   optional snapshot date (`gpt-6.2-sol-2026-11-01`) */
+const OPENAI_ID = /^(gpt-\d+(?:\.\d+)?|o\d+)((?:-[a-z0-9.]+)*?)(-\d{4}-\d{2}-\d{2})?$/
+
+/** An OpenAI id spelled the way the curated menu spells it:
+ *  `gpt-6.1-sol` → "GPT-6.1 Sol", `o4-mini` → "o4 Mini". An id of another
+ *  shape is returned as it is. */
+export function openaiModelName(id: string): string {
+  const match = OPENAI_ID.exec(id)
+  if (!match) return id
+  const [, family = '', words = '', date = ''] = match
+  return [
+    family.replace(/^gpt-/, 'GPT-'),
+    ...words
+      .split('-')
+      .filter(Boolean)
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1)),
+    ...(date ? [date.slice(1)] : []),
+  ].join(' ')
+}
+
+/** The name a catalog gives a model, unless it only re-spells the id
+ *  ("GPT-6.1-Sol", "gpt-6.1-sol"): then the id formatted like the curated
+ *  entries, so one menu never mixes two spellings of the same scheme. */
+export function openaiDisplayName(id: string, displayName: string | undefined): string {
+  const name = displayName?.trim()
+  if (name && name.toLowerCase().replace(/\s+/g, '-') !== id) return name
+  return openaiModelName(id)
+}
+
+/** How new an OpenAI model's generation is, for ordering a menu newest
+ *  first: GPT-6.2 is [6, 2], GPT-6 is [6, 0]. The o-series predates GPT-5,
+ *  and an id of no known shape sorts last with it. */
+export function openaiGeneration(id: string): [number, number] {
+  const match = /^gpt-(\d+)(?:\.(\d+))?/.exec(id)
+  return match ? [Number(match[1]), Number(match[2] ?? 0)] : [0, 0]
 }
 
 /**
@@ -26,15 +67,21 @@ export interface ModelOption {
  */
 export const OPENROUTER_MODELS: ModelOption[] = [
   {
+    id: 'moonshotai/kimi-k3.1-pro',
+    name: 'Kimi K3.1 Pro',
+    blurb: 'Moonshot’s flagship — strong agentic design work. A good default.',
+    vision: true,
+  },
+  {
     id: 'moonshotai/kimi-k3',
     name: 'Kimi K3',
-    blurb: 'Moonshot’s flagship — strong agentic design work.',
+    blurb: 'The previous flagship, still dependable.',
     vision: true,
   },
   {
     id: 'moonshotai/kimi-k2.6',
     name: 'Kimi K2.6',
-    blurb: 'Open-weight all-rounder with solid tool use. A good default.',
+    blurb: 'Older open-weight all-rounder; Moonshot retires it end of 2026.',
     vision: true,
   },
   {
@@ -51,9 +98,15 @@ export const OPENROUTER_MODELS: ModelOption[] = [
   },
   { id: 'qwen/qwen3.7-plus', name: 'Qwen3.7 Plus', blurb: 'Multimodal workhorse — fast and dependable.', vision: true },
   {
+    id: 'google/gemini-3.8-flash',
+    name: 'Gemini 3.8 Flash',
+    blurb: 'Google’s coding and agent workhorse.',
+    vision: true,
+  },
+  {
     id: 'google/gemini-3.7-flash',
     name: 'Gemini 3.7 Flash',
-    blurb: 'Google’s coding and agent workhorse.',
+    blurb: 'The previous Flash; Google retired it for 3.8.',
     vision: true,
   },
   { id: 'z-ai/glm-5.3-flash', name: 'GLM-5.3 Flash', blurb: 'Zhipu’s fast tier, with vision.', vision: true },
@@ -79,10 +132,16 @@ export const OPENROUTER_MODELS: ModelOption[] = [
   { id: 'xiaomi/mimo-v2.6-pro', name: 'MiMo V2.6 Pro', blurb: 'Xiaomi’s multimodal pro tier.', vision: true },
 ]
 
-export const DEFAULT_OPENROUTER_MODEL = 'moonshotai/kimi-k2.6'
+export const DEFAULT_OPENROUTER_MODEL = 'moonshotai/kimi-k3.1-pro'
 
 /** Gemini direct (Google AI Studio API key). */
 export const GEMINI_MODELS: ModelOption[] = [
+  {
+    id: 'gemini-4-hydrogen',
+    name: 'Gemini 4 Hydrogen',
+    blurb: 'Google’s everyday Gemini 4 model. A good default for design work.',
+    vision: true,
+  },
   {
     id: 'gemini-3.1-pro-preview',
     name: 'Gemini 3.1 Pro',
@@ -90,14 +149,14 @@ export const GEMINI_MODELS: ModelOption[] = [
     vision: true,
   },
   {
-    id: 'gemini-3.7-flash',
-    name: 'Gemini 3.7 Flash',
-    blurb: 'The everyday workhorse. A good default for design work.',
+    id: 'gemini-3.8-flash',
+    name: 'Gemini 3.8 Flash',
+    blurb: 'The previous Flash, cheaper per token.',
     vision: true,
   },
 ]
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.7-flash'
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen'
 
 /**
  * DeepSeek direct (a platform.deepseek.com key). A curated roster like
@@ -163,6 +222,59 @@ export const KIMI_CODE_MODELS: ModelOption[] = [
 ]
 
 export const DEFAULT_KIMI_CODE_MODEL = 'k3.1-pro'
+
+/** Mistral direct (a La Plateforme / console.mistral.ai key). Checked against
+ *  docs.mistral.ai: Large 4, Small 4 and the Ministral 3 family all take image
+ *  input, so every entry here has vision. Mistral's catalog also lists
+ *  embeddings, audio and OCR models, which is why this stays a curated roster
+ *  like DeepSeek's rather than a live merge. */
+export const MISTRAL_MODELS: ModelOption[] = [
+  {
+    id: 'mistral-large-4',
+    name: 'Mistral Large 4',
+    blurb: 'Mistral’s flagship — vision, reasoning and a 1M context. A good default.',
+    vision: true,
+  },
+  {
+    id: 'mistral-small-4',
+    name: 'Mistral Small 4',
+    blurb: 'One model for reasoning, vision and coding — fast and cheap per token.',
+    vision: true,
+  },
+  {
+    id: 'ministral-14b-2512',
+    name: 'Ministral 14B',
+    blurb: 'The largest of Mistral’s open-weight edge line, with vision.',
+    vision: true,
+  },
+]
+
+export const DEFAULT_MISTRAL_MODEL = 'mistral-large-4'
+
+/** A Le Chat subscription (signed in with a Mistral account, no API key).
+ *  These are the model ids the Mistral Vibe CLI itself sends to
+ *  api.mistral.ai/v1 with the OIDC id token as bearer and the caller's
+ *  organization/workspace in x-external-* headers — the route the CLI's
+ *  browser sign-in ends up on. All tiers in the subscription lineup see
+ *  images. */
+export const LECHAT_MODELS: ModelOption[] = [
+  {
+    id: 'mistral-large-4-0',
+    name: 'Mistral Large 4',
+    blurb: 'Mistral’s flagship on your subscription. A good default.',
+    vision: true,
+    efforts: ['low', 'medium', 'high'],
+  },
+  {
+    id: 'mistral-vibe-cli-latest',
+    name: 'Mistral Medium 3.5',
+    blurb: 'Mistral’s mid-size model on your subscription, with vision.',
+    vision: true,
+    efforts: ['none', 'high'],
+  },
+]
+
+export const DEFAULT_LECHAT_MODEL = 'mistral-large-4-0'
 
 /**
  * The image-model registry. `provider` names the credential family that can
@@ -272,6 +384,24 @@ export const ANTHROPIC_MODELS: ModelOption[] = [
     vision: true,
   },
   {
+    id: 'claude-opus-5-5',
+    name: 'Opus 5.5',
+    blurb: 'Anthropic’s recommended start — complex layouts and demanding work.',
+    vision: true,
+  },
+  {
+    id: 'claude-sonnet-5-5',
+    name: 'Sonnet 5.5',
+    blurb: 'Faster and cheaper, for everyday design work.',
+    vision: true,
+  },
+  {
+    id: 'claude-haiku-5-5',
+    name: 'Haiku 5.5',
+    blurb: 'For quick edits and straightforward tasks.',
+    vision: true,
+  },
+  {
     id: 'claude-opus-5',
     name: 'Opus 5',
     blurb: 'For complex layouts and demanding design or coding work.',
@@ -286,7 +416,7 @@ export const ANTHROPIC_MODELS: ModelOption[] = [
   },
 ]
 
-export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5'
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5'
 
 /**
  * The small, vision-capable tier an image description runs on, per account
@@ -297,13 +427,18 @@ export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5'
  * drop to low reasoning effort instead.
  */
 export const DESCRIBER_MODELS: Readonly<Record<string, string>> = {
-  'anthropic-key': 'claude-haiku-4-5-20251001',
-  'gemini-key': 'gemini-3.7-flash',
-  'openrouter-key': 'google/gemini-3.7-flash',
+  'anthropic-key': 'claude-haiku-5-5',
+  'gemini-key': 'gemini-3.8-flash',
+  'openrouter-key': 'google/gemini-3.8-flash',
+  'mistral-key': 'mistral-small-4',
+  'mistral-sub': 'mistral-vibe-cli-latest',
 }
 
 /** The server tier's describer when DOOP_AGENT_PROVIDER is anthropic. */
-export const DESCRIBER_ANTHROPIC_MODEL = 'claude-haiku-4-5-20251001'
+export const DESCRIBER_ANTHROPIC_MODEL = 'claude-haiku-5-5'
+
+/** The server tier's describer when DOOP_AGENT_PROVIDER is mistral. */
+export const DESCRIBER_MISTRAL_MODEL = 'mistral-small-4'
 
 /**
  * How hard an OpenAI model thinks per turn, on a ChatGPT subscription or an
@@ -311,7 +446,7 @@ export const DESCRIBER_ANTHROPIC_MODEL = 'claude-haiku-4-5-20251001'
  * and the server's `DOOP_AGENT_OPENAI_EFFORT` is what runs until they pick.
  * The picker offers these four; the env var also admits `none` and `max`.
  */
-export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
+const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number]
 
 export const REASONING_EFFORT_OPTIONS: { id: ReasoningEffort; name: string; blurb: string }[] = [
@@ -327,7 +462,20 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
 
 /** The four to offer, plus the effort in effect when it is not one of them
  *  (a server default of `none` or `max`): a picker must show what is active. */
-export function reasoningEffortOptions(active: string): { id: string; name: string; blurb: string }[] {
+export function reasoningEffortOptions(
+  active: string,
+  supported?: readonly string[],
+): { id: string; name: string; blurb: string }[] {
+  if (supported) {
+    return supported.map(
+      (id) =>
+        REASONING_EFFORT_OPTIONS.find((option) => option.id === id) ?? {
+          id,
+          name: id === 'none' ? 'None' : id,
+          blurb: id === 'none' ? 'No reasoning' : 'Supported by this model',
+        },
+    )
+  }
   if (REASONING_EFFORT_OPTIONS.some((option) => option.id === active)) return REASONING_EFFORT_OPTIONS
   return [...REASONING_EFFORT_OPTIONS, { id: active, name: active, blurb: 'The server’s default' }]
 }
@@ -341,6 +489,8 @@ export const ACCOUNT_KIND_LABELS = {
   'deepseek-key': 'DeepSeek',
   'kimi-key': 'Kimi',
   'kimi-code': 'Kimi Code',
+  'mistral-key': 'Mistral',
+  'mistral-sub': 'Le Chat',
 } as const
 
 export type AccountKindName = keyof typeof ACCOUNT_KIND_LABELS

@@ -6,6 +6,7 @@ import type { CanvasRole } from '../shared/canvasRole.ts'
 import type { PullStep, SlackStep, LinearStep } from '../shared/automations.ts'
 import { linearExtension } from './linear/extension.ts'
 import { slackExtension } from './slack/extension.ts'
+import { storybookExtension } from './storybook/extension.ts'
 
 /**
  * Server extensions: integrations that are removable as a unit. The core
@@ -29,14 +30,14 @@ export class AutomationPullError extends Error {
 }
 
 /** What an extension's tool answers — the SDK accepts exactly this. */
-export interface McpToolResult {
+interface McpToolResult {
   [key: string]: unknown
   content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]
   isError?: boolean
 }
 
 /** Handed to an extension's connect routes. */
-export interface ConnectRouteHelpers {
+interface ConnectRouteHelpers {
   /** answer with the whole Integrations status object — what the page shows */
   respondWithStatus(req: express.Request, res: express.Response): Promise<void>
 }
@@ -72,9 +73,11 @@ export interface OAuthConnect {
 export interface CanvasRouteHelpers {
   /** resolves the canvas when the caller's role covers `need` ('view' to
    *  read or export, 'edit' to change or import into it) */
-  requireCanvas(req: express.Request, res: express.Response, canvasId: string, need: CanvasRole): Canvas | null
+  requireCanvas(req: express.Request, res: express.Response, canvasId: string, need: CanvasRole): Promise<Canvas | null>
   /** the shared import rate slot (websites, repos, design files alike) */
   takeImportSlot(userId: string): boolean
+  /** undo what the request has written so far, before answering a failure itself */
+  undoRequest(res: express.Response): void
 }
 
 /** The MCP server's per-session helpers, so an extension's tools answer,
@@ -85,13 +88,13 @@ export interface McpToolHelpers {
   agentName: z.ZodType<string>
   actorFrom(agentName?: string): Actor
   /** the canvas when the connected user's role covers `need` */
-  canvasFor(canvasId: string, need: CanvasRole): Canvas | undefined
+  canvasFor(canvasId: string, need: CanvasRole): Promise<Canvas | undefined>
   noCanvas(id: string): McpToolResult
   err(message: string): McpToolResult
   text(data: unknown): McpToolResult
   textWithNudge(data: unknown, nudge: string): McpToolResult
-  withFeedback<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): T
-  withStatusNudge<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): T
+  withFeedback<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): Promise<T>
+  withStatusNudge<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): Promise<T>
   frameSummary(frame: Frame): Record<string, unknown>
   takeImportSlot(key: string): boolean
 }
@@ -127,4 +130,4 @@ export interface ServerExtension {
   ): Promise<{ summary: string; url?: string }>
 }
 
-export const extensions: ServerExtension[] = [linearExtension, slackExtension]
+export const extensions: ServerExtension[] = [linearExtension, slackExtension, storybookExtension]

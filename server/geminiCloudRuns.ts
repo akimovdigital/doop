@@ -12,11 +12,11 @@ export function geminiCloudWorkerFor(userId: string): GeminiCloudWorker | undefi
   /* read raw rather than through server/env.ts: this module ships inside the
      worker image (workers/gemini/Dockerfile), which has none of the server's
      environment and must not validate it */
-  // eslint-disable-next-line no-restricted-syntax
+  // eslint-disable-next-line eslint-js/no-restricted-syntax
   const raw = process.env.DOOP_GEMINI_CLOUD_WORKERS
   if (!raw) return undefined
   try {
-    const workers = z.record(workerSchema).parse(JSON.parse(raw))
+    const workers = z.record(z.string(), workerSchema).parse(JSON.parse(raw))
     const entries = Object.values(workers)
     if (
       new Set(entries.map((worker) => worker.url)).size !== entries.length ||
@@ -46,7 +46,7 @@ interface Run {
   tail: Promise<unknown>
 }
 
-export class GeminiCloudRuns {
+class GeminiCloudRuns {
   private runs = new Map<string, Run>()
 
   authorized(id: string, token: string): Run | undefined {
@@ -94,6 +94,7 @@ export class GeminiCloudRuns {
             response.status === 409
               ? 'Gemini cloud worker is busy. Retry the task.'
               : 'Gemini cloud worker is unavailable. Ask the operator to check its connection.',
+          fromDoop: true,
         }
       }
       return geminiCloudResultSchema.parse(await response.json())
@@ -101,6 +102,7 @@ export class GeminiCloudRuns {
       return {
         success: false,
         text: 'Gemini cloud run failed or timed out. Check the worker before retrying; earlier canvas edits may already have completed.',
+        fromDoop: true,
       }
     } finally {
       run.active = false

@@ -2,11 +2,11 @@ import { env } from '../env.ts'
 import { z } from 'zod'
 
 export class LinearError extends Error {
-  constructor(
-    message: string,
-    readonly status = 502,
-  ) {
+  readonly status: number
+
+  constructor(message: string, status = 502) {
     super(message)
+    this.status = status
   }
 }
 
@@ -33,9 +33,7 @@ export async function linearQuery<T>(
     .object({
       data: z.unknown().optional(),
       errors: z
-        .array(
-          z.object({ extensions: z.object({ code: z.string().optional() }).passthrough().optional() }).passthrough(),
-        )
+        .array(z.object({ extensions: z.object({ code: z.string().optional() }).loose().optional() }).loose())
         .optional(),
     })
     .safeParse(body)

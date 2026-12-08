@@ -14,6 +14,7 @@ export const stage: Catalog['stage'] = {
   hintShape: 'Arraste para desenhar · Shift para um quadrado · Esc para cancelar',
   finishPath: 'Concluir caminho',
   newFrame: 'Novo frame',
+  pageLoading: 'Carregando página…',
 
   /* drawing, path editing, moving and resizing */
   textInputLabel: 'Texto a adicionar ao canvas',
@@ -23,10 +24,15 @@ export const stage: Catalog['stage'] = {
   pathPoint: 'Ponto {n} do caminho',
   savingPath: 'Salvando caminho…',
   pathHint: 'Arraste pontos ou alças · clique no contorno para adicionar um ponto · Alt para soltar o encaixe',
+  cropZoom: 'Zoom do recorte',
+  cropImageHandle: 'Redimensionar recorte da imagem',
+  cropBoxHandle: 'Ajustar área de recorte',
+  cropSaveFailed: 'Não foi possível salvar o recorte. Tente novamente.',
   makeCorner: 'Tornar canto',
   makeCurve: 'Tornar curva',
   deletePoint: 'Excluir ponto',
   done: 'Concluir',
+  copyOrigin: 'Cópia na origem',
   movingDrawing: 'Movendo desenho',
   resize: 'Redimensionar',
   resizeWidth: 'Redimensionar largura',
@@ -102,6 +108,7 @@ export const stage: Catalog['stage'] = {
   approvalPrompt: 'Aprove esta tela para avisar sua equipe e os agentes que ela está pronta para ser construída.',
   saving: 'Salvando…',
   approvalWait: 'Aguarde as alterações terminarem de salvar antes de aprovar.',
+  approvalApproversOnly: 'Só aprovadores podem aprovar frames aqui.',
 
   /* comments */
   commentOnElement: 'Deixe um comentário neste elemento…',

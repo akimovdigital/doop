@@ -20,6 +20,7 @@ import 'posthog-js/dist/conversations'
 import posthog from 'posthog-js/dist/module.no-external'
 import { installFrameReplay } from './frameReplay'
 import { desktopPlatform, isDesktopShell, shellVersion } from './shell'
+import { API_FAILURE_EVENT, onApiFailure } from './apiFailures'
 
 const key = import.meta.env.VITE_POSTHOG_KEY
 /* Default to the same-origin relay (server/index.ts); VITE_POSTHOG_HOST is an
@@ -68,6 +69,10 @@ if (!key) {
     defaults: '2026-05-30',
   })
 
+  /* An API call the server failed (src/lib/apiFailures.ts): callers catch it and show a notice,
+     so this event is the only trace of it. It carries the session, so it links to the replay. */
+  onApiFailure((failure) => posthog.capture(API_FAILURE_EVENT, { ...failure }))
+
   /* The desktop shell marks every page it loads (src/lib/shell.ts). Register
      the shell version and platform as super properties so every event and
      recording from the shell is segmentable in PostHog. The webview's
@@ -94,6 +99,13 @@ export function syncReplayForUser(email: string | null | undefined) {
     /* explicit start overrides disable_session_recording from init */
     posthog.startSessionRecording()
   }
+}
+
+/** An error the page caught and contained (an error boundary). React never
+ *  lets a caught render error reach `window.onerror`, so the exception
+ *  autocapture above would not see it. */
+export function captureCaughtError(error: Error, properties: Record<string, unknown>) {
+  if (key) posthog.captureException(error, properties)
 }
 
 /** An admin viewing as another user. Their navigation must not be written to

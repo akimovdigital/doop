@@ -14,6 +14,8 @@ export const stage = {
   hintShape: 'Drag to draw · Shift for a square · Esc to cancel',
   finishPath: 'Finish path',
   newFrame: 'New frame',
+  /* a page whose frames are on their way from the room */
+  pageLoading: 'Loading page…',
 
   /* drawing, path editing, moving and resizing */
   textInputLabel: 'Text to add to canvas',
@@ -23,10 +25,15 @@ export const stage = {
   pathPoint: 'Path point {n}',
   savingPath: 'Saving path…',
   pathHint: 'Drag points or handles · click the outline to add a point · Alt to release snapping',
+  cropZoom: 'Crop zoom',
+  cropImageHandle: 'Resize image crop',
+  cropBoxHandle: 'Adjust crop area',
+  cropSaveFailed: 'Couldn’t save the crop. Please try again.',
   makeCorner: 'Make corner',
   makeCurve: 'Make curve',
   deletePoint: 'Delete point',
   done: 'Done',
+  copyOrigin: 'Copy at origin',
   movingDrawing: 'Moving drawing',
   resize: 'Resize',
   resizeWidth: 'Resize width',
@@ -102,6 +109,7 @@ export const stage = {
   approvalPrompt: 'Approve this screen to let your team and agents know it’s ready to build.',
   saving: 'Saving…',
   approvalWait: 'Wait for changes to finish saving before approving.',
+  approvalApproversOnly: 'Only approvers can approve frames here.',
 
   /* comments */
   commentOnElement: 'Leave a comment on this element…',

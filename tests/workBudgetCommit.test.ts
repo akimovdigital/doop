@@ -5,7 +5,11 @@ import type { ActivityItem, Actor, Canvas, Frame, FrameVersion, ServerMessage } 
 
 /* The database, as far as this file needs one: what each persist call would leave in its
    table. A refused operation must leave it exactly as it was, and after any operation it
-   must hold what memory holds. */
+   must hold what memory holds. A frame's row holds it at rest, its component instances as
+   references (server/frameRest.ts), as the real persist layer writes it: what the row
+   holds is what reading it back gives (`stored`), so a frame rendered again in memory
+   because its component changed, with no row written, is still what the database holds. */
+const rest = vi.hoisted(() => ({ of: (_canvasId: string, html: string) => html }))
 const db = vi.hoisted(() => ({
   frames: new Map<string, { canvasId: string; name: string; html: string }>(),
   components: new Map<string, { canvasId: string; id: string; row: string }>(),
@@ -17,9 +21,16 @@ const db = vi.hoisted(() => ({
   tokens: new Map<string, { canvasId: string; row: string }>(),
 }))
 
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
+  writeCanvasAccess: async () => ({ linkClosed: false }),
+  noteActorSettings: () => {},
   saveCanvas: (c: Canvas) => void db.pages.set(c.id, JSON.stringify(c.pages ?? null)),
-  saveFrame: (f: Frame) => void db.frames.set(f.id, { canvasId: f.canvasId, name: f.name, html: f.html }),
+  refreshAssetRefs: () => {},
+  saveFrame: (f: Frame) =>
+    void db.frames.set(f.id, { canvasId: f.canvasId, name: f.name, html: rest.of(f.canvasId, f.html) }),
   deleteFrame: (id: string) => void db.frames.delete(id),
   saveActivity: (canvasId: string, item: ActivityItem) =>
     void db.activity.set(canvasId, [item.id, ...(db.activity.get(canvasId) ?? [])]),
@@ -42,6 +53,8 @@ vi.mock('../server/db/persist.ts', () => ({
   deleteToken: (canvasId: string, name: string) => void db.tokens.delete(`${canvasId}:${name}`),
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveDecision: () => {},
   saveProposal: () => {},
   saveGuideline: () => {},
@@ -78,6 +91,7 @@ vi.mock('parse5', async (original) => {
 
 import { store } from '../server/store.ts'
 import * as actions from '../server/actions.ts'
+import { settleIdleStreams } from '../server/canvasWrites.ts'
 import * as propagation from '../server/propagation.ts'
 import { blankComponent } from '../server/components.ts'
 import { publishedOn, publishLibrary } from '../server/componentLibrary.ts'
@@ -93,11 +107,35 @@ import {
   updateComponent,
 } from '../server/componentActions.ts'
 import { componentWriteNotes, runComponentTool, type ToolContext } from '../server/componentTools.ts'
-import { execTool } from '../server/resident.ts'
+import { execTool, newRunState } from '../server/resident.ts'
 import { parse, runOperation, WorkBudgetError } from '../server/workBudget.ts'
-import { COMPONENT_ATTR } from '../shared/components.ts'
 import { canvasPages } from '../shared/pages.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
+import { restingHtml, wakingHtml } from '../server/frameRest.ts'
+import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+
+/** The modelled database's own parsing (a row made compact, a row read back) is not part of
+ *  the operation under test: it is not counted, and never the parse that is made slow. */
+function uncounted<T>(run: () => T): T {
+  const { parses, at } = slow
+  slow.at = 0
+  try {
+    return run()
+  } finally {
+    slow.parses = parses
+    slow.at = at
+  }
+}
+
+/* as the real layer does: a row that cannot be made compact is stored rendered */
+rest.of = (canvasId, html) =>
+  uncounted(() => {
+    try {
+      return restingHtml(html, store.getComponents(canvasId))
+    } catch {
+      return html
+    }
+  })
 
 const actor = { name: 'Tester', kind: 'user', color: '#000', clientId: 'x' } as unknown as Actor
 const agent = actions.resolveActor({ name: 'Doop', kind: 'agent' })
@@ -121,19 +159,19 @@ actions.wire(
 
 let workspaces = 0
 
-function setup() {
+async function setup() {
   const canvas = store.createCanvas('commit order test')
   /* in a workspace whose library publishes a Badge this canvas has not used yet */
   const workspaceId = `ws-commit-${++workspaces}`
-  store.setWorkspace(canvas.id, workspaceId)
+  await store.setWorkspace(canvas.id, workspaceId)
   const library = store.createCanvas('commit order library')
-  store.setWorkspace(library.id, workspaceId)
+  await store.setWorkspace(library.id, workspaceId)
   const badge = blankComponent({ name: 'Badge', by: 'Tester' })
   store.saveComponent(library.id, badge)
   const badgeMain = actions.createFrame(library.id, { name: 'Badge', html: '' }, actor)!
   actions.updateFrame(
     badgeMain.id,
-    { html: doc(`<b class="badge" ${COMPONENT_ATTR}="${badge.id}">New</b>`, '.badge { color: green }') },
+    { html: doc(`<b class="badge" ${DOOP_ATTR.component}="${badge.id}">New</b>`, '.badge { color: green }') },
     actor,
   )
   publishLibrary(library, undefined, 'Tester')
@@ -144,7 +182,7 @@ function setup() {
     mainFrame.id,
     {
       html: doc(
-        `<button class="btn" ${COMPONENT_ATTR}="${def.id}"><span data-doop-prop="label">Buy</span></button>`,
+        `<button class="btn" ${DOOP_ATTR.component}="${def.id}"><span data-doop-prop="label">Buy</span></button>`,
         '.btn { padding: 8px }',
       ),
     },
@@ -172,8 +210,11 @@ function setup() {
   const source = store.createCanvas('commit order source')
   const sourceMains = new Map<string, Frame>()
   for (const [name, markup] of [
-    ['Chip', `<span class="chip" ${COMPONENT_ATTR}="ID">Chip</span>`],
-    ['Panel', `<div class="panel" ${COMPONENT_ATTR}="ID"><h2>Panel</h2><doop-use component="Chip"></doop-use></div>`],
+    ['Chip', `<span class="chip" ${DOOP_ATTR.component}="ID">Chip</span>`],
+    [
+      'Panel',
+      `<div class="panel" ${DOOP_ATTR.component}="ID"><h2>Panel</h2><doop-use component="Chip"></doop-use></div>`,
+    ],
   ] as const) {
     const made = blankComponent({ name, by: 'Tester' })
     store.saveComponent(source.id, made)
@@ -188,17 +229,17 @@ function setup() {
   return { canvas, def, mainFrame, page, more, source, sourceMains, library, badgeMain }
 }
 
-type Made = ReturnType<typeof setup>
+type Made = Awaited<ReturnType<typeof setup>>
 
 /** Everything of a canvas a refused operation must leave exactly as it was, in memory. */
-function memory(canvas: Canvas) {
+async function memory(canvas: Canvas) {
   return structuredClone({
     frames: canvas.frames.map((frame) => ({ id: frame.id, name: frame.name, html: frame.html, at: frame.updatedAt })),
     components: canvas.components ?? [],
     pages: canvasPages(canvas),
     tokens: canvas.tokens ?? [],
-    activity: actions.getActivity(canvas.id).map((item) => item.id),
-    tasks: actions.getTasks(canvas.id).map((task) => JSON.stringify(task)),
+    activity: [...(db.activity.get(canvas.id) ?? [])],
+    tasks: (await actions.tasks(canvas.id)).map((task) => JSON.stringify(task)),
     streaming: canvas.frames.filter((frame) => actions.isFrameStreaming(frame.id)).map((frame) => frame.id),
     published: publishedOn(canvas.id).map((entry) => `${entry.id}:${entry.rev}`),
     queued: propagation.pendingFrames(canvas.id),
@@ -212,7 +253,13 @@ function stored(canvas: Canvas) {
   const mine = <T extends { canvasId: string }>(rows: Map<string, T>) =>
     [...rows].filter(([, row]) => row.canvasId === canvas.id)
   return {
-    frames: sorted(mine(db.frames).map(([id, row]) => ({ id, name: row.name, html: row.html }))),
+    frames: sorted(
+      mine(db.frames).map(([id, row]) => ({
+        id,
+        name: row.name,
+        html: uncounted(() => wakingHtml(row.html, canvas.components ?? [], `frame ${id}`)),
+      })),
+    ),
     components: sorted(mine(db.components).map(([, row]) => row.row)),
     pages: db.pages.get(canvas.id),
     activity: [...(db.activity.get(canvas.id) ?? [])],
@@ -222,20 +269,31 @@ function stored(canvas: Canvas) {
   }
 }
 
-/** What the database should hold for the canvas, given what memory holds. */
-function storedFrom(canvas: Canvas): ReturnType<typeof stored> {
+/** What the database should hold for the canvas, given what memory holds. A frame the queue
+ *  passed over for its budget keeps its instances on the older revision in memory, while its
+ *  row, which holds references, reads back at the current one: the two agree once the frame
+ *  in memory is brought up to its components, which is what `wakingHtml` does to instances
+ *  left behind (and nothing, to a frame that is up to date). */
+async function storedFrom(canvas: Canvas): Promise<ReturnType<typeof stored>> {
   return {
-    frames: sorted(canvas.frames.map((frame) => ({ id: frame.id, name: frame.name, html: frame.html }))),
+    frames: sorted(
+      canvas.frames.map((frame) => ({
+        id: frame.id,
+        name: frame.name,
+        html: uncounted(() => wakingHtml(frame.html, canvas.components ?? [], `frame ${frame.id}`)),
+      })),
+    ),
     components: sorted((canvas.components ?? []).map((def) => JSON.stringify(def))),
     pages: JSON.stringify(canvas.pages ?? null),
-    activity: actions.getActivity(canvas.id).map((item) => item.id),
+    activity: [...(db.activity.get(canvas.id) ?? [])],
     published: sorted(publishedOn(canvas.id).map((entry) => `${entry.id}:${entry.rev}`)),
-    tasks: sorted(actions.getTasks(canvas.id).map((task) => JSON.stringify(task))),
+    tasks: sorted((await actions.tasks(canvas.id)).map((task) => JSON.stringify(task))),
     tokens: sorted((canvas.tokens ?? []).map((token) => JSON.stringify(token))),
   }
 }
 
-const componentKey = (def: ComponentDef) => `${def.rev}:${def.status ?? 'active'}:${def.name}`
+const componentKey = (def: Pick<ComponentDef, 'rev' | 'status' | 'name'>) =>
+  `${def.rev}:${def.status ?? 'active'}:${def.name}`
 
 interface Viewed {
   frames: Record<string, string>
@@ -250,7 +308,7 @@ function viewing(canvas: Canvas): Viewed {
     frames: Object.fromEntries(canvas.frames.map((frame) => [frame.id, frame.html])),
     components: Object.fromEntries((canvas.components ?? []).map((def) => [def.id, componentKey(def)])),
     pages: JSON.stringify(canvasPages(canvas)),
-    activity: actions.getActivity(canvas.id).map((item) => item.id),
+    activity: [...(db.activity.get(canvas.id) ?? [])],
   }
 }
 
@@ -259,7 +317,7 @@ function replay(before: Viewed, messages: ServerMessage[]): Viewed {
   const view = structuredClone(before)
   for (const message of messages) {
     if (message.type === 'frame:created' || message.type === 'frame:updated')
-      view.frames[message.frame.id] = message.frame.html
+      view.frames[message.frame.id] = message.frame.html ?? ''
     else if (message.type === 'frame:deleted') delete view.frames[message.frameId]
     else if (message.type === 'component') {
       if (message.component) view.components[message.id] = componentKey(message.component)
@@ -286,26 +344,11 @@ async function tool(name: string, input: Record<string, unknown>, canvas: Canvas
   return outcome
 }
 
-const runState = () => ({
-  mutatedFrames: new Set<string>(),
-  sourceFrames: new Set<string>(),
-  verificationFrames: new Set<string>(),
-  verifiedFrames: new Set<string>(),
-  seenVerified: new Set<string>(),
-  rewriteDrafts: new Map<string, string>(),
-  vision: false,
-  imagesGenerated: 0,
-  repliedThreads: new Set<string>(),
-  awaitingThreads: new Set<string>(),
-  tokenWrites: 0,
-  arrangeWrites: 0,
-})
-
 /** A tool call as the resident agent's runner makes it (its own operation): a refusal comes
  *  back as an error result. */
 async function resident(name: string, input: Record<string, unknown>, canvas: Canvas) {
   const block: Anthropic.ToolUseBlockParam = { type: 'tool_use', id: 't1', name, input }
-  const result = await execTool(block, canvas.id, agent, runState() as never)
+  const result = await execTool(block, canvas.id, agent, newRunState())
   if (result.is_error) throw new Error(`refused: ${JSON.stringify(result.content)}`)
   return result
 }
@@ -421,7 +464,7 @@ const OPERATIONS: Record<string, Case> = {
         actor,
         { start: true },
       ),
-    run: () => actions.expireIdleStreams(Date.now() + 10 * 60_000),
+    run: () => settleIdleStreams(Date.now() + 10 * 60_000),
   },
   /* ---- components: the tools, as MCP and the resident agent share them ---- */
   'create_component (the tool) from markup': {
@@ -594,12 +637,18 @@ const OPERATIONS: Record<string, Case> = {
     run: ({ canvas }) =>
       resident(
         'create_frame',
-        { name: 'Hero', html: doc('<doop-use component="Button"></doop-use><doop-use component="Badge"></doop-use>') },
+        {
+          name: 'Hero',
+          html: doc('<doop-use component="Button"></doop-use><doop-use component="Badge"></doop-use>'),
+          width: 640,
+          height: 480,
+        },
         canvas,
       ),
   },
   'resident edit_frame_html': {
-    run: ({ canvas, page }) => resident('edit_frame_html', { frame_id: page.id, find: 'One', replace: 'Uno' }, canvas),
+    run: ({ canvas, page }) =>
+      resident('edit_frame_html', { frame_id: page.id, old_str: 'One', new_str: 'Uno' }, canvas),
   },
   'resident set_frame_html of a main': {
     run: ({ canvas, mainFrame }) =>
@@ -663,17 +712,19 @@ describe('the time budget', () => {
 
 /** One run of a case with its Nth parse slow (0: none), and what it left. */
 async function attempt(name: string, at: number) {
-  const made = setup()
+  const made = await setup()
   await idle()
   const prepared = await OPERATIONS[name]!.prepare?.(made)
   await idle()
   const canvases = OPERATIONS[name]!.canvases?.(made) ?? [made.canvas]
-  const before = canvases.map((canvas) => ({
-    canvas,
-    memory: memory(canvas),
-    stored: stored(canvas),
-    view: viewing(canvas),
-  }))
+  const before = await Promise.all(
+    canvases.map(async (canvas) => ({
+      canvas,
+      memory: await memory(canvas),
+      stored: stored(canvas),
+      view: viewing(canvas),
+    })),
+  )
   for (const canvas of canvases) told.delete(canvas.id)
   slow.parses = 0
   slow.offset = 0
@@ -691,9 +742,9 @@ async function attempt(name: string, at: number) {
 }
 
 /** Whatever happened, the three copies of a canvas agree: memory, the database, a viewer. */
-function expectConsistent(before: Awaited<ReturnType<typeof attempt>>['before'], label: string) {
+async function expectConsistent(before: Awaited<ReturnType<typeof attempt>>['before'], label: string) {
   for (const { canvas, view } of before) {
-    expect(stored(canvas), `the database, ${label}`).toEqual(storedFrom(canvas))
+    expect(stored(canvas), `the database, ${label}`).toEqual(await storedFrom(canvas))
     const viewer = replay(view, told.get(canvas.id) ?? [])
     const server = viewing(canvas)
     /* a frame mid-stream or mid-reveal is shown as far as it has got, healed */
@@ -714,7 +765,7 @@ describe('an operation that runs out of budget at any parse', () => {
       /* how many parses it takes when nothing is slow, its background work included */
       const rehearsal = await attempt(name, 0)
       expect(rehearsal.refused, 'with nothing slow').toBeUndefined()
-      expectConsistent(rehearsal.before, 'with nothing slow')
+      await expectConsistent(rehearsal.before, 'with nothing slow')
 
       let stopped = 0
       for (let at = 1; at <= rehearsal.parses; at++) {
@@ -723,7 +774,7 @@ describe('an operation that runs out of budget at any parse', () => {
         const { before, refused } = await attempt(name, at)
         /* a frame of the queue, or an idle stream, that was skipped for its budget */
         if (refused || logged.mock.calls.some(([line]) => /was stopped/.test(String(line)))) stopped += 1
-        expectConsistent(before, label)
+        await expectConsistent(before, label)
         if (!refused) continue
         expect(refused.message, label).toContain('was stopped')
         /* it kept part of its work, by design, and says so: the copies agree, checked above */
@@ -732,7 +783,7 @@ describe('an operation that runs out of budget at any parse', () => {
           continue
         }
         for (const { canvas, memory: was, stored: rows } of before) {
-          expect(memory(canvas), `memory, ${label}`).toEqual(was)
+          expect(await memory(canvas), `memory, ${label}`).toEqual(was)
           expect(stored(canvas), `the database, ${label}`).toEqual(rows)
           /* and nobody watching was told anything at all */
           expect(told.get(canvas.id) ?? [], `the room, ${label}`).toEqual([])
@@ -759,15 +810,14 @@ describe('what the write boundary closed', () => {
     expect(refusals).toBeGreaterThan(0)
   })
 
-  it('a refused write leaves no line in the activity feed, in memory or stored', async () => {
+  it('a refused write leaves no line in the activity feed', async () => {
     ownClock()
     let refusals = 0
     for (let at = 1; at <= 12; at++) {
       const { before, refused } = await attempt('update_component: markup, css and props', at)
       if (!refused) continue
       refusals += 1
-      const [{ canvas, memory: was, stored: rows }] = before as [(typeof before)[number]]
-      expect(actions.getActivity(canvas.id).map((item) => item.id)).toEqual(was.activity)
+      const [{ canvas, stored: rows }] = before as [(typeof before)[number]]
       expect(db.activity.get(canvas.id) ?? []).toEqual(rows.activity)
     }
     expect(refusals).toBeGreaterThan(0)
@@ -789,10 +839,10 @@ describe('what the write boundary closed', () => {
 })
 
 describe('a refusal while a main is being updated', () => {
-  it('saves no props, name or revision when the template cannot be read within budget', () => {
-    const { canvas, def } = setup()
+  it('saves no props, name or revision when the template cannot be read within budget', async () => {
+    const { canvas, def } = await setup()
     stubEnv('DOOP_WORK_BUDGET_PARSE_MB', '1')
-    const before = memory(canvas)
+    const before = await memory(canvas)
     /* all but a few bytes of the budget are gone before the update begins */
     const filler = `<p>${'x'.repeat(1024 * 1024 - 20)}</p>`.slice(0, 1024 * 1024 - 4)
     expect(() =>
@@ -806,7 +856,7 @@ describe('a refusal while a main is being updated', () => {
         )
       }),
     ).toThrow(WorkBudgetError)
-    expect(memory(canvas)).toEqual(before)
+    expect(await memory(canvas)).toEqual(before)
   })
 })
 
@@ -815,7 +865,7 @@ describe('work that is optional once a change has landed', () => {
     ownClock()
     let applied = 0
     for (let at = 1; at <= 30; at++) {
-      const { canvas, page } = setup()
+      const { canvas, page } = await setup()
       await propagation.whenIdle()
       slow.parses = 0
       slow.offset = 0
