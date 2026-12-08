@@ -75,6 +75,7 @@ import { Toast } from '../components/ui/toast'
 import { DashContent, DashHeader, DashLayout, DashMain } from '../components/ui/dash'
 import { useT, type PlainMessageKey } from '../lib/i18n'
 import { prefetchWorkspace } from '../lib/workspaceCache'
+import { pressedKey } from '../lib/keys'
 
 /** the three fixed views, one workspace (`ws:<id>`), or one of its folders (`ws:<id>/<folderId>`) */
 type Scope = HomeScope
@@ -155,7 +156,7 @@ export function Home() {
   /* ⌘/ hands the keyboard to the composer; ⌘K opens the rail's search */
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === '/' && (e.metaKey || e.ctrlKey)) {
+      if (pressedKey(e) === '/' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
         setComposerFocusAt(Date.now())
       }

@@ -22,6 +22,7 @@ import { Dot } from './ui/dot'
 import { IconButton } from './ui/icon-button'
 import { Button } from './ui/button'
 import { Sheet, SheetContent, SheetTitle } from './ui/sheet'
+import { pressedKey } from '../lib/keys'
 import {
   BlocksIcon,
   BuildingIcon,
@@ -208,7 +209,7 @@ export function AppRail({
   useEffect(() => {
     if (!searchShortcut) return
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
+      if (pressedKey(e) === 'k' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
         setSearching(true)
       }

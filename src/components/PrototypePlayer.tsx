@@ -14,6 +14,7 @@ import {
 import { canCommentOpenCanvas, useStore } from '../lib/store'
 import { isDesktopShell } from '../lib/shell'
 import { takeSideButtons } from '../lib/sideButtons'
+import { pressedKey } from '../lib/keys'
 import { frameHtmlReady } from '../lib/pages'
 import { showFrames } from '../lib/ws'
 import { posthog } from '../lib/posthog'
@@ -486,7 +487,7 @@ export function PrototypePlayer({
       if (e.key === 'Escape') return handlers.current.escape()
       if (e.repeat || e.metaKey || e.ctrlKey) return
       const win = handlers.current.topWindow()
-      if (e.key.toLowerCase() === 'c' && !e.altKey && !e.shiftKey && handlers.current.commentKey(win)) return
+      if (pressedKey(e) === 'c' && !e.altKey && !e.shiftKey && handlers.current.commentKey(win)) return
       postToFrame(win, { type: 'doop:proto-key', key: e.key })
     }
     const onUp = () => handlers.current.release()
