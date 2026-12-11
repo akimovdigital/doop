@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.17.0](https://github.com/akimovdigital/doop/compare/desktop-v0.16.0...desktop-v0.17.0) (2026-12-11)
+
+
+### Features
+
+* **agent:** Mistral integration — Le Chat subscription, API key, server free tier, Vibe in Connect AI ([#761](https://github.com/akimovdigital/doop/issues/761)) ([f2dfee0](https://github.com/akimovdigital/doop/commit/f2dfee079634b19773ddf2d06b5e607d66d67c87))
+* **canvas:** action registry with ⌘K palette, main menu and editor shortcuts ([#448](https://github.com/akimovdigital/doop/issues/448)) ([1970798](https://github.com/akimovdigital/doop/commit/1970798b4f13c65c90654116d1dcf0ae634856c0))
+* **desktop:** choose the Doop server from the sign-in screen ([#452](https://github.com/akimovdigital/doop/issues/452)) ([f98867a](https://github.com/akimovdigital/doop/commit/f98867a0917c36fcb2e1139b2f984a3ef9b4f0da))
+* **desktop:** draw the Windows title bar in the page ([#521](https://github.com/akimovdigital/doop/issues/521)) ([1687192](https://github.com/akimovdigital/doop/commit/1687192ac4a1e05b55737dd27bce428db190a2e9))
+* **desktop:** run canvas tasks on OpenCode over ACP ([#779](https://github.com/akimovdigital/doop/issues/779)) ([18049d3](https://github.com/akimovdigital/doop/commit/18049d3cfc66d8e932463210f6d2dc24b75039d8))
+
+
+### Bug Fixes
+
+* **agent:** raise the resident step limit and finish runs whose work is done ([#517](https://github.com/akimovdigital/doop/issues/517)) ([e17dc2b](https://github.com/akimovdigital/doop/commit/e17dc2b940fb49e18a330cec96008112f2af5233))
+* **agent:** show why a Doop Agent run failed, and stop calling capped runs crashes ([#693](https://github.com/akimovdigital/doop/issues/693)) ([ac943b0](https://github.com/akimovdigital/doop/commit/ac943b05b7168f7e65c6d01d4d6fec01f29e10ad))
+* **desktop:** find Claude Code installed with WinGet or npm on Windows ([#716](https://github.com/akimovdigital/doop/issues/716)) ([3c33e57](https://github.com/akimovdigital/doop/commit/3c33e572585bf05a5518abfecde211f05acb6989))
+* **desktop:** let files dropped from Explorer reach the page on Windows ([#839](https://github.com/akimovdigital/doop/issues/839)) ([ae70757](https://github.com/akimovdigital/doop/commit/ae707576f7c33805486d821081515e2eee87780a))
+* **desktop:** open the browser from the Linux AppImage so Google sign-in works ([#766](https://github.com/akimovdigital/doop/issues/766)) ([e6e7dc6](https://github.com/akimovdigital/doop/commit/e6e7dc6158728c721d90930f43de8f302d7aa528))
+* **desktop:** run the Claude Plan on the API key or provider Claude Code is set up with ([#780](https://github.com/akimovdigital/doop/issues/780)) ([c42a3ac](https://github.com/akimovdigital/doop/commit/c42a3ace0b12fe95ed01940c2b15550246b8f269))
+* **desktop:** stop typed keys firing macOS menu items, keep the shortcut hints ([#859](https://github.com/akimovdigital/doop/issues/859)) ([61b8658](https://github.com/akimovdigital/doop/commit/61b86583bc23a4cef25ab0aa57ead09c2dce4f95))
+
+
+### Documentation
+
+* **desktop:** point macOS builds at the Chromium shell ([#742](https://github.com/akimovdigital/doop/issues/742)) ([25869be](https://github.com/akimovdigital/doop/commit/25869be9779208db4dc789185b8172b2be394548))
+
 ## [0.16.0](https://github.com/doop-design/doop/compare/desktop-v0.15.2...desktop-v0.16.0) (2026-12-11)
 
 
